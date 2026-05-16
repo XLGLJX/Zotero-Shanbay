@@ -1,0 +1,3 @@
+[submodule "shanbay-ext"]
+	path = shanbay-ext
+	url = https://github.com/honwhy/shanbay-ext.git

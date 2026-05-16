@@ -1,131 +1,85 @@
 import { config } from "../../package.json";
-import { getString } from "../utils/locale";
+import {
+  clearShanbayLogin,
+  getAuthToken,
+  hasShanbayLogin,
+  openShanbayLoginWindow,
+  saveManualAuthToken,
+} from "./shanbay/auth";
+import { showError, showShanbayMessage } from "./shanbay/notify";
 
 export async function registerPrefsScripts(_window: Window) {
-  // This function is called when the prefs window is opened
-  // See addon/content/preferences.xhtml onpaneload
-  if (!addon.data.prefs) {
-    addon.data.prefs = {
-      window: _window,
-      columns: [
-        {
-          dataKey: "title",
-          label: getString("prefs-table-title"),
-          fixedWidth: true,
-          width: 100,
-        },
-        {
-          dataKey: "detail",
-          label: getString("prefs-table-detail"),
-        },
-      ],
-      rows: [
-        {
-          title: "Orange",
-          detail: "It's juicy",
-        },
-        {
-          title: "Banana",
-          detail: "It's sweet",
-        },
-        {
-          title: "Apple",
-          detail: "I mean the fruit APPLE",
-        },
-      ],
-    };
-  } else {
-    addon.data.prefs.window = _window;
-  }
-  updatePrefsUI();
+  addon.data.prefs = {
+    window: _window,
+  };
   bindPrefEvents();
+  await updateLoginStatus();
 }
 
-async function updatePrefsUI() {
-  // You can initialize some UI elements on prefs window
-  // with addon.data.prefs.window.document
-  // Or bind some events to the elements
-  const renderLock = ztoolkit.getGlobal("Zotero").Promise.defer();
-  if (addon.data.prefs?.window == undefined) return;
-  const tableHelper = new ztoolkit.VirtualizedTable(addon.data.prefs?.window)
-    .setContainerId(`${config.addonRef}-table-container`)
-    .setProp({
-      id: `${config.addonRef}-prefs-table`,
-      // Do not use setLocale, as it modifies the Zotero.Intl.strings
-      // Set locales directly to columns
-      columns: addon.data.prefs?.columns,
-      showHeader: true,
-      multiSelect: true,
-      staticColumns: true,
-      disableFontSizeScaling: true,
-    })
-    .setProp("getRowCount", () => addon.data.prefs?.rows.length || 0)
-    .setProp(
-      "getRowData",
-      (index) =>
-        addon.data.prefs?.rows[index] || {
-          title: "no data",
-          detail: "no data",
-        },
-    )
-    // Show a progress window when selection changes
-    .setProp("onSelectionChange", (selection) => {
-      new ztoolkit.ProgressWindow(config.addonName)
-        .createLine({
-          text: `Selected line: ${addon.data.prefs?.rows
-            .filter((v, i) => selection.isSelected(i))
-            .map((row) => row.title)
-            .join(",")}`,
-          progress: 100,
-        })
-        .show();
-    })
-    // When pressing delete, delete selected line and refresh table.
-    // Returning false to prevent default event.
-    .setProp("onKeyDown", (event: KeyboardEvent) => {
-      if (event.key == "Delete" || (Zotero.isMac && event.key == "Backspace")) {
-        addon.data.prefs!.rows =
-          addon.data.prefs?.rows.filter(
-            (v, i) => !tableHelper.treeInstance.selection.isSelected(i),
-          ) || [];
-        tableHelper.render();
-        return false;
-      }
-      return true;
-    })
-    // For find-as-you-type
-    .setProp(
-      "getRowString",
-      (index) => addon.data.prefs?.rows[index].title || "",
-    )
-    // Render the table.
-    .render(-1, () => {
-      renderLock.resolve();
-    });
-  await renderLock.promise;
-  ztoolkit.log("Preference table rendered!");
+async function updateLoginStatus() {
+  const doc = addon.data.prefs?.window.document;
+  const status = doc?.querySelector(
+    `#zotero-prefpane-${config.addonRef}-login-status`,
+  );
+  if (!status) return;
+
+  const loggedIn = await hasShanbayLogin();
+  status.textContent = loggedIn ? "已登录扇贝" : "未登录扇贝";
+  status.setAttribute("data-status", loggedIn ? "logged-in" : "logged-out");
 }
 
 function bindPrefEvents() {
-  addon.data
-    .prefs!.window.document?.querySelector(
-      `#zotero-prefpane-${config.addonRef}-enable`,
-    )
-    ?.addEventListener("command", (e: Event) => {
-      ztoolkit.log(e);
-      addon.data.prefs!.window.alert(
-        `Successfully changed to ${(e.target as XUL.Checkbox).checked}!`,
+  const doc = addon.data.prefs?.window.document;
+  if (!doc) return;
+
+  doc
+    .querySelector(`#zotero-prefpane-${config.addonRef}-login`)
+    ?.addEventListener("command", async () => {
+      try {
+        await openShanbayLoginWindow();
+      } catch (e) {
+        showError(e, "打开扇贝登录窗口失败");
+      }
+    });
+
+  doc
+    .querySelector(`#zotero-prefpane-${config.addonRef}-check-login`)
+    ?.addEventListener("command", async () => {
+      await updateLoginStatus();
+      const authToken = await getAuthToken();
+      const loggedIn = Boolean(authToken);
+      showShanbayMessage(
+        loggedIn ? "已获取 auth_token，扇贝已登录" : "扇贝未登录",
+        loggedIn ? "success" : "fail",
       );
     });
 
-  addon.data
-    .prefs!.window.document?.querySelector(
-      `#zotero-prefpane-${config.addonRef}-input`,
-    )
-    ?.addEventListener("change", (e: Event) => {
-      ztoolkit.log(e);
-      addon.data.prefs!.window.alert(
-        `Successfully changed to ${(e.target as HTMLInputElement).value}!`,
-      );
+  doc
+    .querySelector(`#zotero-prefpane-${config.addonRef}-logout`)
+    ?.addEventListener("command", async () => {
+      try {
+        await clearShanbayLogin();
+        await updateLoginStatus();
+        showShanbayMessage("已退出扇贝登录", "success");
+      } catch (e) {
+        showError(e, "退出扇贝登录失败");
+      }
+    });
+
+  doc
+    .querySelector(`#zotero-prefpane-${config.addonRef}-save-token`)
+    ?.addEventListener("command", async () => {
+      const input = doc.querySelector(
+        `#zotero-prefpane-${config.addonRef}-auth-token`,
+      ) as HTMLInputElement | null;
+      const authToken = input?.value.trim() || "";
+      if (!authToken) {
+        showShanbayMessage("请先填写 auth_token", "fail");
+        return;
+      }
+
+      saveManualAuthToken(authToken);
+      await updateLoginStatus();
+      showShanbayMessage("已保存扇贝 auth_token", "success");
     });
 }
